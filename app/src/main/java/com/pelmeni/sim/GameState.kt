@@ -11,6 +11,18 @@ data class Pelmen(
     var stuck: Float = 0f, var burst: Boolean = false
 )
 
+data class FallingPelmen(
+    var x: Float, var y: Float, var z: Float,
+    var vx: Float, var vy: Float, var vz: Float,
+    var rotX: Float, var rotY: Float, var vRot: Float
+)
+
+data class FallingBit(
+    var x: Float, var y: Float, var z: Float,
+    var vx: Float, var vy: Float, var vz: Float,
+    val kind: Int, var rot: Float = 0f // 0=соль, 1=перец, 2=лаврушка
+)
+
 data class Spice(val leaf: Boolean, var angle: Float, val dist: Float, var rot: Float = 0f)
 data class Bubble(val x: Float, val y: Float, var r: Float, var life: Float = 1f)
 data class Puff(val x: Float, var y: Float, var r: Float, val vy: Float, var alpha: Float, val smoke: Boolean)
@@ -34,20 +46,35 @@ class GameState {
     var swirlDir = 1f
     var maxStickEver = 0f
     var overfilled = false
+    var totalAdded = 0
+
+    // Таймеры 3D-анимаций (0..1)
+    var packAnim = 0f
+    var kettleAnim = 0f
+    var saltAnim = 0f
+    var spiceAnim = 0f
 
     val pelmeni = mutableListOf<Pelmen>()
+    val fallingPelmeni = mutableListOf<FallingPelmen>()
+    val fallingBits = mutableListOf<FallingBit>()
     val spiceItems = mutableListOf<Spice>()
     val bubbles = mutableListOf<Bubble>()
     val puffs = mutableListOf<Puff>()
     val splashes = mutableListOf<Splash>()
+
     private var bubbleCd = 0f
+    private var pourPelmenCd = 0f
+
+    fun waterY() = 0.07f + (water.coerceIn(0f, 105f) / 105f) * 0.94f
 
     fun reset() {
         finished = false; water = 0f; temp = 20f; heat = 0
         salt = 0; spices = false; dropped = false; dropTemp = 0f
         cookTime = 0f; foam = 0f; boilOvers = 0; potBurn = 0f
         swirl = 0f; swirlDir = 1f; maxStickEver = 0f; overfilled = false
-        pelmeni.clear(); spiceItems.clear(); bubbles.clear(); puffs.clear(); splashes.clear()
+        totalAdded = 0; packAnim = 0f; kettleAnim = 0f; saltAnim = 0f; spiceAnim = 0f
+        pelmeni.clear(); fallingPelmeni.clear(); fallingBits.clear()
+        spiceItems.clear(); bubbles.clear(); puffs.clear(); splashes.clear()
     }
 
     fun addWater(amount: Float) {
@@ -61,36 +88,49 @@ class GameState {
     fun addSalt() {
         if (finished) return
         salt++
-        repeat(10) {
-            val a = Random.nextFloat() * 6.283f
-            val r = Random.nextFloat() * 65f
-            splashes += Splash(cos(a) * r, sin(a) * r, 1.5f, 7f, 0.9f, 0xFFFFFFFF.toInt())
+        saltAnim = 1f
+        repeat(18) {
+            fallingBits += FallingBit(
+                x = (Random.nextFloat() - 0.5f) * 0.14f,
+                y = 1.66f + Random.nextFloat() * 0.10f,
+                z = (Random.nextFloat() - 0.5f) * 0.14f,
+                vx = (Random.nextFloat() - 0.5f) * 0.45f,
+                vy = -0.35f - Random.nextFloat() * 0.45f,
+                vz = (Random.nextFloat() - 0.5f) * 0.45f,
+                kind = 0
+            )
         }
     }
 
     fun addSpices(): Boolean {
         if (finished || spices) return false
         spices = true
-        spiceItems += Spice(true, Random.nextFloat() * 6.283f, 45f, Random.nextFloat() * 3.14f)
-        repeat(5) {
-            spiceItems += Spice(false, Random.nextFloat() * 6.283f, 20f + Random.nextFloat() * 55f)
+        spiceAnim = 1f
+        fallingBits += FallingBit(0.05f, 1.78f, 0f, -0.15f, -0.2f, 0.08f, kind = 2, rot = Random.nextFloat() * 6f)
+        repeat(6) {
+            fallingBits += FallingBit(
+                (Random.nextFloat() - 0.5f) * 0.18f, 1.72f + Random.nextFloat() * 0.12f, (Random.nextFloat() - 0.5f) * 0.18f,
+                (Random.nextFloat() - 0.5f) * 0.55f, -0.4f, (Random.nextFloat() - 0.5f) * 0.55f, kind = 1
+            )
         }
         return true
     }
 
-    fun dropPelmeni(): Boolean {
-        if (finished || dropped || water < 20f) return false
-        dropped = true
-        dropTemp = temp
-        temp = (temp - 13f).coerceAtLeast(20f)
-        for (i in 0 until 12) {
-            val a = i * (6.283f / 12f) + (Random.nextFloat() - 0.5f) * 0.4f
-            val d = 16f + Random.nextFloat() * 52f
-            val x = cos(a) * d; val y = sin(a) * d
-            pelmeni += Pelmen(x, y, (Random.nextFloat() - 0.5f) * 20f, (Random.nextFloat() - 0.5f) * 20f,
-                Random.nextFloat() * 6.283f, (Random.nextFloat() - 0.5f) * 1.2f)
-            splashes += Splash(x, y, 4f, 24f, 0.8f, 0xFFBAE6FD.toInt())
-        }
+    fun spawnPelmen(): Boolean {
+        if (finished || water < 15f || totalAdded >= 26) return false
+        totalAdded++
+        packAnim = packAnim.coerceAtLeast(0.65f)
+        fallingPelmeni += FallingPelmen(
+            x = 0.48f + (Random.nextFloat() - 0.5f) * 0.08f,
+            y = 1.68f,
+            z = (Random.nextFloat() - 0.5f) * 0.12f,
+            vx = -0.75f - Random.nextFloat() * 0.55f,
+            vy = -0.25f - Random.nextFloat() * 0.3f,
+            vz = (Random.nextFloat() - 0.5f) * 0.65f,
+            rotX = Random.nextFloat() * 6.28f,
+            rotY = Random.nextFloat() * 6.28f,
+            vRot = 4f + Random.nextFloat() * 5f
+        )
         return true
     }
 
@@ -114,10 +154,68 @@ class GameState {
     fun avgCook() = if (pelmeni.isEmpty()) 0f else pelmeni.sumOf { it.cook.toDouble() }.toFloat() / pelmeni.size
     fun avgStick() = if (pelmeni.isEmpty()) 0f else pelmeni.sumOf { it.stuck.toDouble() }.toFloat() / pelmeni.size
 
-    fun update(dt: Float, onBubble: () -> Unit, onBoilOver: () -> Unit, onBurn: () -> Unit) {
+    fun update(
+        dt: Float, pouringWater: Boolean, pouringPelmeni: Boolean,
+        onBubble: () -> Unit, onBoilOver: () -> Unit, onBurn: () -> Unit, onSplash: () -> Unit
+    ) {
         if (finished) return
         bubbleCd = (bubbleCd - dt).coerceAtLeast(0f)
+        pourPelmenCd = (pourPelmenCd - dt).coerceAtLeast(0f)
 
+        // Плавные анимации предметов
+        kettleAnim = if (pouringWater) (kettleAnim + dt * 5.5f).coerceAtMost(1f) else (kettleAnim - dt * 4.0f).coerceAtLeast(0f)
+        val wantPack = pouringPelmeni && water >= 15f && totalAdded < 26
+        packAnim = if (wantPack || fallingPelmeni.isNotEmpty()) (packAnim + dt * 6f).coerceAtMost(1f)
+        else (packAnim - dt * 3.5f).coerceAtLeast(0f)
+        saltAnim = (saltAnim - dt * 1.35f).coerceAtLeast(0f)
+        spiceAnim = (spiceAnim - dt * 1.6f).coerceAtLeast(0f)
+
+        if (pouringWater) addWater(34f * dt)
+        if (wantPack && pourPelmenCd <= 0f) {
+            if (spawnPelmen()) pourPelmenCd = 0.17f
+        }
+
+        val wy = waterY()
+
+        // Падающие из пачки пельмени
+        val itP = fallingPelmeni.iterator()
+        while (itP.hasNext()) {
+            val fp = itP.next()
+            fp.vy -= 5.8f * dt
+            fp.x += fp.vx * dt; fp.y += fp.vy * dt; fp.z += fp.vz * dt
+            fp.rotX += fp.vRot * dt; fp.rotY += fp.vRot * 0.7f * dt
+            if (fp.y <= wy + 0.02f) {
+                var px = fp.x * 100f; var py = fp.z * 100f
+                val r = hypot(px, py)
+                if (r > 72f) { px = px / r * 72f; py = py / r * 72f }
+                if (!dropped) { dropped = true; dropTemp = temp }
+                temp = (temp - 1.15f).coerceAtLeast(20f)
+                pelmeni += Pelmen(px, py, fp.vx * 18f, fp.vz * 18f, fp.rotY, (Random.nextFloat() - 0.5f) * 1.4f)
+                splashes += Splash(px, py, 4f, 24f, 0.85f, 0xFFBAE6FD.toInt())
+                onSplash()
+                itP.remove()
+            }
+        }
+
+        // Падающая соль и специи
+        val itB = fallingBits.iterator()
+        while (itB.hasNext()) {
+            val b = itB.next()
+            b.vy -= (if (b.kind == 2) 1.5f else 5.2f) * dt
+            if (b.kind == 2) { b.x += sin(b.rot) * 0.25f * dt; b.rot += 3.5f * dt }
+            b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt
+            if (b.y <= wy) {
+                val px = (b.x * 100f).coerceIn(-75f, 75f); val py = (b.z * 100f).coerceIn(-75f, 75f)
+                when (b.kind) {
+                    0 -> splashes += Splash(px, py, 1.5f, 9f, 0.8f, 0xFFFFFFFF.toInt())
+                    1 -> spiceItems += Spice(false, atan2(py, px), hypot(px, py).coerceAtMost(74f))
+                    2 -> spiceItems += Spice(true, atan2(py, px), hypot(px, py).coerceAtMost(64f), b.rot)
+                }
+                itB.remove()
+            }
+        }
+
+        // Нагрев и выкипание
         if (water > 5f) {
             potBurn = (potBurn - 25f * dt).coerceAtLeast(0f)
             val rates = floatArrayOf(-2.2f, 2.5f, 6.2f, 12.0f)
@@ -128,23 +226,25 @@ class GameState {
         } else if (heat > 0) {
             potBurn += (10f + heat * 8f) * dt
             if (Random.nextFloat() < 0.4f) {
-                puffs += Puff((Random.nextFloat() - 0.5f) * 90f, (Random.nextFloat() - 0.5f) * 50f,
-                    12f, -28f, 0.45f, true)
+                puffs += Puff((Random.nextFloat() - 0.5f) * 90f, (Random.nextFloat() - 0.5f) * 50f, 12f, -28f, 0.45f, true)
             }
             if (potBurn >= 100f) { finished = true; onBurn(); return }
         }
 
         swirl = (swirl - 1.35f * dt).coerceAtLeast(0f)
 
-        if (dropped && temp >= 96f) {
-            val gain = when { heat == 3 -> 17f; heat == 2 && water > 82f -> 7f; else -> -12f }
+        // Пена (усиливается, если пельменей много)
+        if (pelmeni.isNotEmpty() && temp >= 96f) {
+            val crowd = 0.65f + (pelmeni.size / 14f).coerceAtMost(1.3f) * 0.55f
+            val gain = when { heat == 3 -> 16f * crowd; heat == 2 && water > 82f -> 7f * crowd; else -> -12f }
             foam = (foam + gain * dt).coerceIn(0f, 100f)
             if (foam >= 100f) {
                 boilOvers++; foam = 60f; water = (water - 7f).coerceAtLeast(20f); onBoilOver()
             }
         } else foam = (foam - 18f * dt).coerceAtLeast(0f)
 
-        if (dropped) {
+        // Физика пельменей в кастрюле
+        if (pelmeni.isNotEmpty()) {
             cookTime += dt
             val boil = if (temp >= 72f) ((temp - 70f) / 30f).coerceAtLeast(0f) else 0f
             for (i in pelmeni.indices) {
@@ -175,8 +275,8 @@ class GameState {
                 for (j in i + 1 until pelmeni.size) {
                     val q = pelmeni[j]
                     val dx = p.x - q.x; val dy = p.y - q.y; val d = hypot(dx, dy)
-                    if (d > 0.1f && d < 26f) {
-                        val push = (26f - d) * 60f * dt
+                    if (d > 0.1f && d < 22f) {
+                        val push = (22f - d) * 58f * dt
                         p.vx += (dx / d) * push; p.vy += (dy / d) * push
                         q.vx -= (dx / d) * push; q.vy -= (dy / d) * push
                     }
@@ -218,29 +318,41 @@ class GameState {
         return when {
             potBurn > 15f -> "🔥 Пустая кастрюля горит! Выключи огонь!" to 2
             foam > 68f -> "🫧 Пена убегает! Убавь огонь или помешай!" to 2
-            dropped && s > 0.45f -> "🧲 Липнут ко дну! Поводи пальцем по кастрюле!" to 1
-            dropped && c > 116f -> "💥 Перевариваются! Срочно вылавливай!" to 2
-            dropped && c >= 86f -> "✨ Готовы! Самое время вылавливать!" to 3
-            dropped && c >= 52f -> "🥟 Всплыли! Повари ещё чуть-чуть" to 3
-            dropped -> "🥄 Помешивай пальцем, пока не всплывут" to 0
-            water < 55f -> "💧 Налей воду до 70–80% (зажми кнопку)" to 0
+            pelmeni.isNotEmpty() && s > 0.45f -> "🧲 Липнут ко дну! Поводи пальцем по кастрюле!" to 1
+            pelmeni.isNotEmpty() && c > 116f -> "💥 Перевариваются! Срочно вылавливай!" to 2
+            pelmeni.isNotEmpty() && c >= 86f -> "✨ Готовы (${pelmeni.size} шт.)! Самое время вылавливать!" to 3
+            pelmeni.isNotEmpty() && c >= 52f -> "🥟 Всплыли! Повари ещё чуть-чуть" to 3
+            pelmeni.isNotEmpty() -> "🥄 Помешивай пальцем (можно досыпать ещё из пачки)" to 0
+            water < 55f -> "💧 Зажми «Вода», чтобы налить из чайника до 70–80%" to 0
             temp < 95f && heat == 0 -> "🔥 Включи огонь, чтобы вскипятить воду" to 0
-            temp < 95f -> (if (salt == 0) "🧂 Пока греется — посоли воду!" else "⏳ Ждём, пока вода закипит...") to 0
-            else -> "🔥 Вода кипит! Закидывай пельмени!" to 3
+            temp < 95f -> (if (salt == 0) "🧂 Пока греется — кинь щепотку соли!" else "⏳ Ждём, пока вода закипит...") to 0
+            else -> "🥟 Вода кипит! Жми или держи «Пачка», чтобы насыпать пельмени" to 3
         }
     }
 
     fun evaluate(): DishResult {
         var score = 100
         val notes = mutableListOf<String>()
-        val c = avgCook(); val burst = pelmeni.count { it.burst }
+        val n = pelmeni.size
+        val c = avgCook()
+        val spread = (pelmeni.maxOfOrNull { it.cook } ?: 0f) - (pelmeni.minOfOrNull { it.cook } ?: 0f)
+        val burst = pelmeni.count { it.burst }
 
         when {
             c < 45f -> { score -= 60; notes += "🧊 Совсем сырые! Внутри лёд." }
             c < 82f -> { score -= 28; notes += "😬 Недоварил — рано выловил." }
             c <= 114f -> notes += "✅ Идеальная проварка: упругое тесто!"
             c <= 132f -> { score -= 20; notes += "🫧 Слегка переварил, тесто мягковато." }
-            else -> { score -= 42; notes += "💥 Переварил в кашу! Лопнуло: $burst из 12." }
+            else -> { score -= 42; notes += "💥 Переварил в кашу! Лопнуло: $burst из $n." }
+        }
+        when {
+            n < 6 -> { score -= 8; notes += "🥟 Скромная порция ($n шт.) — только раззадорил аппетит." }
+            n <= 18 -> notes += "🥟 Отличная порция: $n шт."
+            else -> { score -= 5; notes += "🥟 Целая гора ($n шт.) — в кастрюле было тесновато." }
+        }
+        if (spread > 35f) {
+            score -= 10
+            notes += "⏱️ Закидывал в разное время — часть сварилась, часть нет."
         }
         when {
             dropTemp >= 93f -> notes += "🔥 Закинул ровно в кипяток — по классике."
