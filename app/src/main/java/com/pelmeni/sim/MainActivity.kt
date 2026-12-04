@@ -17,12 +17,10 @@ class MainActivity : Activity() {
     private val st = GameState()
     private val sfx = SoundFx()
     private val handler = Handler(Looper.getMainLooper())
-    private var lastNs = 0L
     private var lastStirSfx = 0L
-    private var pouring = false
     private var bestScore = 0
 
-    private lateinit var potView: PotView
+    private lateinit var potView: PotGLView
     private lateinit var tempTv: TextView
     private lateinit var timeTv: TextView
     private lateinit var bestTv: TextView
@@ -36,20 +34,10 @@ class MainActivity : Activity() {
     private lateinit var dropBtn: Button
     private lateinit var serveBtn: Button
 
-    private val tick = object : Runnable {
+    private val uiTick = object : Runnable {
         override fun run() {
-            val now = System.nanoTime()
-            val dt = ((now - lastNs) / 1e9f).coerceIn(0.001f, 0.05f)
-            lastNs = now
-            if (pouring) st.addWater(34f * dt)
-            st.update(dt,
-                onBubble = { sfx.bubble() },
-                onBoilOver = { sfx.boilOver(); vib(70) },
-                onBurn = { sfx.fail(); vib(200); showBurnDialog() }
-            )
-            potView.invalidate()
-            syncUi()
-            handler.postDelayed(this, 16L)
+            synchronized(st) { syncUi() }
+            handler.postDelayed(this, 60L)
         }
     }
 
@@ -71,13 +59,22 @@ class MainActivity : Activity() {
         tempTv = addStatCard(hud, "ВОДА", "20°C")
         timeTv = addStatCard(hud, "ВАРКА", "00:00")
         bestTv = addStatCard(hud, "РЕКОРД", "$bestScore")
+
+        val camBtn = Button(this).apply {
+            text = "🎥"; textSize = 15f; setTextColor(Color.WHITE)
+            background = box(0xFF1F2028.toInt(), 12, 0xFF2D2F3A.toInt())
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { potView.nextCameraPreset(); sfx.click() }
+        }
+        hud.addView(camBtn, LinearLayout.LayoutParams(dp(42), dp(48)).apply { rightMargin = dp(5) })
+
         val muteBtn = Button(this).apply {
-            text = "🔊"; textSize = 16f; setTextColor(Color.WHITE)
+            text = "🔊"; textSize = 15f; setTextColor(Color.WHITE)
             background = box(0xFF1F2028.toInt(), 12, 0xFF2D2F3A.toInt())
             setPadding(0, 0, 0, 0)
             setOnClickListener { sfx.muted = !sfx.muted; text = if (sfx.muted) "🔇" else "🔊" }
         }
-        hud.addView(muteBtn, LinearLayout.LayoutParams(dp(44), dp(48)).apply { leftMargin = dp(6) })
+        hud.addView(muteBtn, LinearLayout.LayoutParams(dp(42), dp(48)))
         root.addView(hud)
 
         // Строка подсказок
@@ -88,9 +85,11 @@ class MainActivity : Activity() {
         }
         root.addView(alertTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        // Кастрюля
-        potView = PotView(this, st).apply {
-            background = box(0xFF1B1D26.toInt(), 18, 0xFF282B38.toInt())
+        // 3D-сцена кастрюли
+        potView = PotGLView(this, st).apply {
+            onBubble = { sfx.bubble() }
+            onBoilOver = { sfx.boilOver(); vib(70) }
+            onBurn = { sfx.fail(); vib(200); runOnUiThread { showBurnDialog() } }
             onStir = {
                 val now = System.currentTimeMillis()
                 if (now - lastStirSfx > 140L) { sfx.stir(); lastStirSfx = now }
@@ -98,7 +97,7 @@ class MainActivity : Activity() {
         }
         root.addView(potView, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
 
-        // Индикаторы: Вода / Пена / Прилипание
+        // Индикаторы
         val barsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         waterBar = addMiniBar(barsRow, "Вода", 0xFF38BDF8.toInt())
         foamBar = addMiniBar(barsRow, "Пена", 0xFFF8FAFC.toInt())
@@ -116,7 +115,10 @@ class MainActivity : Activity() {
             Button(this).apply {
                 text = txt; isAllCaps = false; textSize = 12f
                 setPadding(0, dp(8), 0, dp(8)); minHeight = 0; minimumHeight = 0
-                setOnClickListener { st.heat = idx; sfx.click(); vib(15); updateHeatUi() }
+                setOnClickListener {
+                    synchronized(st) { st.heat = idx }
+                    sfx.click(); vib(15); updateHeatUi()
+                }
             }.also { heatRow.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
         }
         root.addView(heatRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -126,24 +128,37 @@ class MainActivity : Activity() {
         val waterBtn = makeActBtn("💧\nВода").apply {
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { pouring = true; st.addWater(10f); sfx.stir(); vib(15); true }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { pouring = false; true }
+                    MotionEvent.ACTION_DOWN -> {
+                        potView.pouring = true
+                        synchronized(st) { st.addWater(8f) }
+                        sfx.stir(); vib(15); true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { potView.pouring = false; true }
                     else -> false
                 }
             }
         }
         saltBtn = makeActBtn("🧂\nСоль").apply {
-            setOnClickListener { st.addSalt(); sfx.salt(); vib(15); text = "🧂\nСоль (${st.salt})" }
+            setOnClickListener {
+                val cnt = synchronized(st) { st.addSalt(); st.salt }
+                sfx.salt(); vib(15); text = "🧂\nСоль ($cnt)"
+            }
         }
         spiceBtn = makeActBtn("🌿\nСпеции").apply {
-            setOnClickListener { if (st.addSpices()) { sfx.salt(); vib(20); isEnabled = false; alpha = 0.4f } }
+            setOnClickListener {
+                val ok = synchronized(st) { st.addSpices() }
+                if (ok) { sfx.salt(); vib(20); isEnabled = false; alpha = 0.4f }
+            }
         }
         dropBtn = makeActBtn("🥟\nЗакинуть").apply {
             setOnClickListener {
-                if (st.dropPelmeni()) {
+                val ok = synchronized(st) { st.dropPelmeni() }
+                if (ok) {
                     sfx.splash(); vib(45); isEnabled = false; alpha = 0.4f
                     serveBtn.isEnabled = true; serveBtn.alpha = 1f
-                } else { sfx.click(); Toast.makeText(this@MainActivity, "Сначала налей воду!", Toast.LENGTH_SHORT).show() }
+                } else {
+                    sfx.click(); Toast.makeText(this@MainActivity, "Сначала налей воду!", Toast.LENGTH_SHORT).show()
+                }
             }
         }
         listOf(waterBtn, saltBtn, spiceBtn, dropBtn).forEach {
@@ -157,7 +172,10 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD); setTextColor(0xFF06210F.toInt())
             background = box(0xFF22C55E.toInt(), 14)
             setOnClickListener {
-                if (!st.finished && st.dropped) { st.finished = true; sfx.click(); vib(25); showSauceDialog() }
+                val canServe = synchronized(st) {
+                    if (!st.finished && st.dropped) { st.finished = true; true } else false
+                }
+                if (canServe) { sfx.click(); vib(25); showSauceDialog() }
             }
         }
         root.addView(serveBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
@@ -167,18 +185,20 @@ class MainActivity : Activity() {
     }
 
     private fun restartGame() {
-        st.reset()
+        synchronized(st) { st.reset() }
+        potView.pouring = false
         saltBtn.text = "🧂\nСоль"
         spiceBtn.isEnabled = true; spiceBtn.alpha = 1f
         dropBtn.isEnabled = true; dropBtn.alpha = 1f
         serveBtn.isEnabled = false; serveBtn.alpha = 0.35f
-        updateHeatUi(); syncUi()
+        updateHeatUi(); synchronized(st) { syncUi() }
     }
 
     private fun updateHeatUi() {
         val bg = intArrayOf(0xFF303341.toInt(), 0xFFB45309.toInt(), 0xFFEA580C.toInt(), 0xFFDC2626.toInt())
+        val h = synchronized(st) { st.heat }
         heatBtns.forEachIndexed { i, b ->
-            val on = i == st.heat
+            val on = i == h
             b.background = box(if (on) bg[i] else Color.TRANSPARENT, 9)
             b.setTextColor(if (on) Color.WHITE else 0xFF9CA0B0.toInt())
         }
@@ -216,7 +236,7 @@ class MainActivity : Activity() {
     }
 
     private fun showResult(sauce: String) {
-        val r = st.evaluate()
+        val r = synchronized(st) { st.evaluate() }
         if (r.score > bestScore) {
             bestScore = r.score
             bestTv.text = "$bestScore"
@@ -247,9 +267,9 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(5), dp(4), dp(5))
         }
         card.addView(TextView(this).apply { text = label; textSize = 9.5f; setTextColor(0xFF9A9DAE.toInt()); gravity = Gravity.CENTER })
-        val v = TextView(this).apply { text = initVal; textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        val v = TextView(this).apply { text = initVal; textSize = 14.5f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE); gravity = Gravity.CENTER }
         card.addView(v)
-        parent.addView(card, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(6) })
+        parent.addView(card, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(5) })
         return v
     }
 
@@ -292,7 +312,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
-    override fun onResume() { super.onResume(); lastNs = System.nanoTime(); handler.post(tick) }
-    override fun onPause() { super.onPause(); pouring = false; handler.removeCallbacks(tick) }
+    override fun onResume() { super.onResume(); potView.onResume(); handler.post(uiTick) }
+    override fun onPause() { super.onPause(); potView.pouring = false; potView.onPause(); handler.removeCallbacks(uiTick) }
     override fun onDestroy() { super.onDestroy(); sfx.release() }
 }
