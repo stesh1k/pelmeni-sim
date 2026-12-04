@@ -14,10 +14,13 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
     var onBoilOver: (() -> Unit)? = null
     var onBurn: (() -> Unit)? = null
     var onStir: (() -> Unit)? = null
-    @Volatile var pouring = false
+    var onSplash: (() -> Unit)? = null
+
+    @Volatile var pouringWater = false
+    @Volatile var pouringPelmeni = false
 
     private lateinit var sh: Shader3D
-    private lateinit var stove: Mesh3D
+    private lateinit var kitchen: KitchenScene3D
     private lateinit var burner: Mesh3D
     private lateinit var potOut: Mesh3D
     private lateinit var potIn: Mesh3D
@@ -45,8 +48,8 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
     private val camPos = FloatArray(3)
 
     @Volatile private var camYaw = 0f
-    @Volatile private var camPitch = 0.88f
-    @Volatile private var camDist = 3.55f
+    @Volatile private var camPitch = 0.72f
+    @Volatile private var camDist = 4.05f
     private var presetIdx = 0
 
     private var lastNs = 0L
@@ -68,17 +71,17 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
     fun nextCameraPreset() {
         presetIdx = (presetIdx + 1) % 3
         when (presetIdx) {
-            0 -> { camYaw = 0f; camPitch = 0.88f; camDist = 3.55f }
-            1 -> { camYaw = 0.35f; camPitch = 0.58f; camDist = 3.15f }
-            2 -> { camYaw = 0f; camPitch = 1.32f; camDist = 3.35f }
+            0 -> { camYaw = 0f; camPitch = 0.72f; camDist = 4.05f }     // Общий вид кухни
+            1 -> { camYaw = 0.36f; camPitch = 0.52f; camDist = 3.55f }  // Сбоку у плиты
+            2 -> { camYaw = 0f; camPitch = 1.24f; camDist = 3.45f }     // Сверху в кастрюлю
         }
     }
 
     override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
-        GLES20.glClearColor(0.08f, 0.085f, 0.11f, 1f)
+        GLES20.glClearColor(0.24f, 0.22f, 0.21f, 1f)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         sh = Shader3D()
-        stove = Mesh3D.cylinder(2.2f, 2.2f, -0.14f, -0.02f, 40)
+        kitchen = KitchenScene3D()
         burner = Mesh3D.torus(0.76f, 0.06f, 32, 10)
         potOut = Mesh3D.cylinder(0.98f, 1.06f, 0f, 1.08f, 40)
         potIn = Mesh3D.cylinder(0.93f, 1.00f, 0.04f, 1.08f, 40)
@@ -87,7 +90,7 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         handle = Mesh3D.handle()
         waterTop = Mesh3D.disc(0f, 0.99f, 0f, 36, 7)
         waterSide = Mesh3D.cylinder(0.92f, 0.98f, 0f, 1f, 36)
-        stream = Mesh3D.cylinder(0.055f, 0.085f, 0f, 1.5f, 14)
+        stream = Mesh3D.cylinder(0.05f, 0.075f, 0f, 1.55f, 14)
         pelmen = Mesh3D.pelmen()
         sphere = Mesh3D.sphere(1f, 1f, 1f, 14, 10)
         ring = Mesh3D.torus(1f, 0.09f, 24, 8)
@@ -101,7 +104,7 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         GLES20.glViewport(0, 0, w, h)
         viewW = w.toFloat().coerceAtLeast(1f)
         viewH = h.toFloat().coerceAtLeast(1f)
-        Matrix.perspectiveM(proj, 0, 40f, viewW / viewH, 0.2f, 25f)
+        Matrix.perspectiveM(proj, 0, 42f, viewW / viewH, 0.2f, 30f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -111,17 +114,16 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         animTime += dt
 
         synchronized(st) {
-            if (pouring) st.addWater(34f * dt)
-            st.update(dt,
+            st.update(
+                dt, pouringWater, pouringPelmeni,
                 onBubble = { onBubble?.invoke() },
                 onBoilOver = { onBoilOver?.invoke() },
-                onBurn = { onBurn?.invoke() }
+                onBurn = { onBurn?.invoke() },
+                onSplash = { onSplash?.invoke() }
             )
             renderScene()
         }
     }
-
-    private fun waterY() = 0.07f + (st.water.coerceIn(0f, 105f) / 105f) * 0.94f
 
     private fun renderScene() {
         GLES20.glDepthMask(true)
@@ -129,7 +131,7 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         GLES20.glUseProgram(sh.prog)
 
-        val targetY = 0.48f
+        val targetY = 0.62f
         camPos[0] = sin(camYaw) * cos(camPitch) * camDist
         camPos[1] = targetY + sin(camPitch) * camDist
         camPos[2] = cos(camYaw) * cos(camPitch) * camDist
@@ -137,15 +139,18 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
         Matrix.invertM(invVp, 0, vp, 0)
 
-        val heatGlow = st.heat / 3f
         GLES20.glUniform3fv(sh.uCamPos, 1, camPos, 0)
-        GLES20.glUniform1f(sh.uHeat, heatGlow * 0.95f)
         GLES20.glUniform1f(sh.uTime, animTime)
         GLES20.glUniform1f(sh.uWave, 0f)
 
-        // 1. Плита, конфорка и 3D-пламя
-        ident(); draw(stove, 0.12f, 0.13f, 0.17f, 1f, 0.15f, 12f)
-        ident(); Matrix.translateM(model, 0, 0f, -0.01f, 0f)
+        // 1. Задний фон — 3D-кухня
+        kitchen.drawKitchen(vp, sh, st.heat)
+
+        // 2. Конфорка, пламя и кастрюля
+        val heatGlow = st.heat / 3f
+        GLES20.glUniform1f(sh.uHeat, heatGlow * 0.95f)
+
+        ident(); Matrix.translateM(model, 0, 0f, 0.0f, 0f)
         draw(burner, 0.25f, 0.24f, 0.27f, 1f, 0.2f, 16f, heatGlow * 0.95f, heatGlow * 0.25f, 0.02f)
 
         if (st.heat > 0) {
@@ -154,7 +159,7 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
                 val a = i * (6.283f / 14f)
                 val flick = 0.85f + 0.25f * sin(animTime * 18f + i * 2.1f)
                 ident()
-                Matrix.translateM(model, 0, cos(a) * 0.92f, -0.02f, sin(a) * 0.92f)
+                Matrix.translateM(model, 0, cos(a) * 0.92f, -0.01f, sin(a) * 0.92f)
                 Matrix.rotateM(model, 0, Math.toDegrees(-a.toDouble()).toFloat(), 0f, 1f, 0f)
                 Matrix.rotateM(model, 0, -28f, 0f, 0f, 1f)
                 Matrix.scaleM(model, 0, scF, scF * flick, scF)
@@ -162,23 +167,22 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
             }
         }
 
-        // 2. Стальная кастрюля и ручки
-        ident(); draw(potOut, 0.68f, 0.72f, 0.78f, 1f, 0.85f, 52f)
-        ident(); draw(potIn, 0.40f, 0.43f, 0.49f, 1f, 0.45f, 32f)
+        ident(); draw(potOut, 0.72f, 0.76f, 0.82f, 1f, 0.85f, 52f)
+        ident(); draw(potIn, 0.42f, 0.45f, 0.51f, 1f, 0.45f, 32f)
         val bT = (st.potBurn / 100f).coerceIn(0f, 1f)
-        ident(); draw(potBot, 0.35f - bT * 0.12f, 0.37f - bT * 0.23f, 0.42f - bT * 0.30f, 1f, 0.3f, 20f, bT * 0.35f, bT * 0.08f, 0f)
+        ident(); draw(potBot, 0.36f - bT * 0.12f, 0.38f - bT * 0.23f, 0.43f - bT * 0.30f, 1f, 0.3f, 20f, bT * 0.35f, bT * 0.08f, 0f)
         ident(); Matrix.translateM(model, 0, 0f, 1.08f, 0f)
-        draw(potRim, 0.78f, 0.82f, 0.88f, 1f, 0.95f, 64f)
+        draw(potRim, 0.80f, 0.84f, 0.90f, 1f, 0.95f, 64f)
 
         for (side in floatArrayOf(-1f, 1f)) {
             ident()
             Matrix.translateM(model, 0, side * 1.02f, 0.84f, 0f)
             if (side < 0f) Matrix.rotateM(model, 0, 180f, 0f, 1f, 0f)
-            draw(handle, 0.20f, 0.22f, 0.27f, 1f, 0.35f, 24f)
+            draw(handle, 0.18f, 0.20f, 0.25f, 1f, 0.35f, 24f)
         }
 
-        // 3. 3D-пельмени (всплывают со дна к уровню воды)
-        val wy = waterY()
+        // 3. Пельмени в кастрюле
+        val wy = st.waterY()
         for ((idx, p) in st.pelmeni.withIndex()) {
             val py = (0.11f + p.buoyancy * (wy - 0.14f)).coerceAtLeast(0.10f)
             val bob = if (st.temp > 82f) sin(animTime * 5f + idx * 1.3f) * 0.015f * (0.4f + p.buoyancy) else 0f
@@ -198,12 +202,10 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
             }
         }
 
-        // 4. Специи
+        // 4. Специи в воде
         for (sp in st.spiceItems) {
-            val sx = cos(sp.angle) * (sp.dist / 100f)
-            val sz = sin(sp.angle) * (sp.dist / 100f)
-            ident()
-            Matrix.translateM(model, 0, sx, (wy - 0.01f).coerceAtLeast(0.08f), sz)
+            val sx = cos(sp.angle) * (sp.dist / 100f); val sz = sin(sp.angle) * (sp.dist / 100f)
+            ident(); Matrix.translateM(model, 0, sx, (wy - 0.01f).coerceAtLeast(0.08f), sz)
             if (sp.leaf) {
                 Matrix.rotateM(model, 0, Math.toDegrees(sp.rot.toDouble()).toFloat(), 0f, 1f, 0f)
                 draw(leaf, 0.30f, 0.50f, 0.12f, 1f, 0.25f, 18f)
@@ -213,7 +215,10 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
             }
         }
 
-        // 5. 3D-деревянная ложка при помешивании
+        // 5. Анимированные 3D-предметы (пачка, рука с солью, чайник, падающие объекты)
+        kitchen.drawAnimatedProps(vp, sh, st, animTime, pelmen, leaf)
+
+        // 6. Деревянная ложка
         if (stirring) {
             ident()
             Matrix.translateM(model, 0, spoonX, (wy - 0.14f).coerceAtLeast(0.14f), spoonZ)
@@ -224,63 +229,58 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
             draw(sphere, 0.86f, 0.68f, 0.48f, 1f, 0.25f, 18f)
         }
 
-        // 6. Полупрозрачные слои: вода, пузыри, пена, струя, пар
+        // 7. Полупрозрачные слои: вода, струя, пузыри, пена, пар
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDepthMask(false)
 
         if (st.water > 2f) {
-            val cl = if (st.dropped) (st.cookTime / 25f).coerceAtMost(1f) else 0f
+            val cl = if (st.pelmeni.isNotEmpty()) (st.cookTime / 25f).coerceAtMost(1f) else 0f
             val wr = 0.20f + cl * 0.46f; val wg = 0.62f + cl * 0.14f; val wb = 0.88f - cl * 0.08f
             val wh = (wy - 0.05f).coerceAtLeast(0.02f)
 
-            ident()
-            Matrix.translateM(model, 0, 0f, 0.05f, 0f)
-            Matrix.scaleM(model, 0, 1f, wh, 1f)
+            ident(); Matrix.translateM(model, 0, 0f, 0.05f, 0f); Matrix.scaleM(model, 0, 1f, wh, 1f)
             draw(waterSide, wr, wg, wb, 0.18f, 0.1f, 12f)
 
             val wave = ((if (st.temp > 75f) (st.temp - 75f) / 25f * 0.018f else 0f) + st.swirl * 0.005f).coerceAtMost(0.032f)
             GLES20.glUniform1f(sh.uWave, wave)
-            ident()
-            Matrix.translateM(model, 0, 0f, wy, 0f)
+            ident(); Matrix.translateM(model, 0, 0f, wy, 0f)
             Matrix.rotateM(model, 0, animTime * 35f * st.swirlDir * (0.2f + st.swirl), 0f, 1f, 0f)
             draw(waterTop, wr, wg, wb, 0.42f + cl * 0.16f, 0.85f, 48f)
             GLES20.glUniform1f(sh.uWave, 0f)
         }
 
+        if (st.kettleAnim > 0.45f) {
+            ident()
+            Matrix.translateM(model, 0, 0.26f, wy, 0f)
+            Matrix.rotateM(model, 0, -10f, 0f, 0f, 1f)
+            draw(stream, 0.50f, 0.85f, 1f, 0.65f * st.kettleAnim, 0.9f, 48f)
+        }
+
         for (b in st.bubbles) {
             val by = 0.08f + (1f - b.life) * (wy - 0.08f).coerceAtLeast(0.05f)
             val br = (b.r / 120f).coerceIn(0.012f, 0.06f)
-            ident(); Matrix.translateM(model, 0, b.x / 100f, by, b.y / 100f)
-            Matrix.scaleM(model, 0, br, br, br)
+            ident(); Matrix.translateM(model, 0, b.x / 100f, by, b.y / 100f); Matrix.scaleM(model, 0, br, br, br)
             draw(sphere, 0.92f, 0.97f, 1f, b.life * 0.55f, 0.8f, 40f)
         }
 
         for (sp in st.splashes) {
             val sr = (sp.r / 100f).coerceAtLeast(0.02f)
-            ident(); Matrix.translateM(model, 0, sp.x / 100f, wy + 0.01f, sp.y / 100f)
-            Matrix.scaleM(model, 0, sr, 0.18f, sr)
-            draw(ring, 0.90f, 0.96f, 1f, sp.alpha * 0.65f, 0.4f, 16f)
+            ident(); Matrix.translateM(model, 0, sp.x / 100f, wy + 0.01f, sp.y / 100f); Matrix.scaleM(model, 0, sr, 0.18f, sr)
+            draw(ring, 0.92f, 0.97f, 1f, sp.alpha * 0.65f, 0.4f, 16f)
         }
 
         if (st.foam > 2f) {
             val f = st.foam / 100f
-            val rFoam = 0.92f - f * 0.18f
-            val yFoam = wy + 0.02f + f * 0.11f
-            ident(); Matrix.translateM(model, 0, 0f, yFoam, 0f)
-            Matrix.scaleM(model, 0, rFoam, 0.55f + f * 1.1f, rFoam)
+            ident(); Matrix.translateM(model, 0, 0f, wy + 0.02f + f * 0.11f, 0f)
+            Matrix.scaleM(model, 0, 0.92f - f * 0.18f, 0.55f + f * 1.1f, 0.92f - f * 0.18f)
             draw(ring, 0.98f, 0.98f, 1f, 0.42f + f * 0.48f, 0.25f, 16f)
-        }
-
-        if (pouring) {
-            ident(); Matrix.translateM(model, 0, 0f, wy, 0f)
-            draw(stream, 0.50f, 0.85f, 1f, 0.65f, 0.9f, 48f)
         }
 
         for (s in st.puffs) {
             val rise = if (s.smoke) (0.48f - s.alpha) * 2.5f else (0.24f - s.alpha) * 4.4f
             val pr = (s.r / 130f).coerceAtLeast(0.05f)
-            ident(); Matrix.translateM(model, 0, s.x / 130f, (wy + rise.coerceAtLeast(0f)), sin(s.x) * 0.35f)
+            ident(); Matrix.translateM(model, 0, s.x / 130f, wy + rise.coerceAtLeast(0f), sin(s.x) * 0.35f)
             Matrix.scaleM(model, 0, pr, pr * 0.85f, pr)
             if (s.smoke) draw(sphere, 0.32f, 0.32f, 0.36f, s.alpha * 0.8f, 0f, 8f)
             else draw(sphere, 0.95f, 0.97f, 1f, s.alpha * 0.7f, 0f, 8f)
@@ -317,7 +317,8 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
         val x0 = n[0] / n[3]; val y0 = n[1] / n[3]; val z0 = n[2] / n[3]
         val dy = (f[1] / f[3]) - y0
         if (abs(dy) < 1e-4f) return null
-        val t = (waterY() - y0) / dy
+        val wy = synchronized(st) { st.waterY() }
+        val t = (wy - y0) / dy
         if (t <= 0f) return null
         return floatArrayOf(x0 + ((f[0] / f[3]) - x0) * t, z0 + ((f[2] / f[3]) - z0) * t)
     }
@@ -329,8 +330,8 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
             val my = (e.getY(0) + e.getY(1)) * 0.5f
             if (!orbiting) { orbiting = true; orbX = mx; orbY = my }
             else {
-                camYaw -= (mx - orbX) * 0.008f
-                camPitch = (camPitch + (my - orbY) * 0.006f).coerceIn(0.38f, 1.42f)
+                camYaw = (camYaw - (mx - orbX) * 0.008f).coerceIn(-1.12f, 1.12f)
+                camPitch = (camPitch + (my - orbY) * 0.006f).coerceIn(0.32f, 1.38f)
                 orbX = mx; orbY = my
             }
             return true
@@ -351,8 +352,8 @@ class PotGLView(ctx: Context, private val st: GameState) : GLSurfaceView(ctx), G
                 spoonX = hit[0] * k; spoonZ = hit[1] * k
                 val nx = spoonX * 100f; val ny = spoonZ * 100f
                 val dx = nx - lastNx; val dy = ny - lastNy
-                synchronized(st) { st.stir(nx, ny, dx, dy) }
-                if (hypot(dx, dy) > 2f && st.water > 10f) onStir?.invoke()
+                val hasWater = synchronized(st) { st.stir(nx, ny, dx, dy); st.water > 10f }
+                if (hypot(dx, dy) > 2f && hasWater) onStir?.invoke()
                 lastNx = nx; lastNy = ny
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stirring = false
