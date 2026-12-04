@@ -18,6 +18,7 @@ class MainActivity : Activity() {
     private val sfx = SoundFx()
     private val handler = Handler(Looper.getMainLooper())
     private var lastStirSfx = 0L
+    private var lastSplashSfx = 0L
     private var bestScore = 0
 
     private lateinit var potView: PotGLView
@@ -85,11 +86,15 @@ class MainActivity : Activity() {
         }
         root.addView(alertTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        // 3D-сцена кастрюли
+        // 3D-сцена кухни и кастрюли
         potView = PotGLView(this, st).apply {
             onBubble = { sfx.bubble() }
             onBoilOver = { sfx.boilOver(); vib(70) }
             onBurn = { sfx.fail(); vib(200); runOnUiThread { showBurnDialog() } }
+            onSplash = {
+                val now = System.currentTimeMillis()
+                if (now - lastSplashSfx > 90L) { sfx.splash(); vib(20); lastSplashSfx = now }
+            }
             onStir = {
                 val now = System.currentTimeMillis()
                 if (now - lastStirSfx > 140L) { sfx.stir(); lastStirSfx = now }
@@ -123,17 +128,17 @@ class MainActivity : Activity() {
         }
         root.addView(heatRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        // Действия
+        // Действия (Вода и Пачка работают по нажатию и удержанию)
         val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val waterBtn = makeActBtn("💧\nВода").apply {
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        potView.pouring = true
-                        synchronized(st) { st.addWater(8f) }
+                        potView.pouringWater = true
+                        synchronized(st) { st.addWater(6f) }
                         sfx.stir(); vib(15); true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { potView.pouring = false; true }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { potView.pouringWater = false; true }
                     else -> false
                 }
             }
@@ -150,14 +155,24 @@ class MainActivity : Activity() {
                 if (ok) { sfx.salt(); vib(20); isEnabled = false; alpha = 0.4f }
             }
         }
-        dropBtn = makeActBtn("🥟\nЗакинуть").apply {
-            setOnClickListener {
-                val ok = synchronized(st) { st.dropPelmeni() }
-                if (ok) {
-                    sfx.splash(); vib(45); isEnabled = false; alpha = 0.4f
-                    serveBtn.isEnabled = true; serveBtn.alpha = 1f
-                } else {
-                    sfx.click(); Toast.makeText(this@MainActivity, "Сначала налей воду!", Toast.LENGTH_SHORT).show()
+        dropBtn = makeActBtn("🥟\nПачка").apply {
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val (wOk, capOk) = synchronized(st) { (st.water >= 15f) to (st.totalAdded < 26) }
+                        when {
+                            !wOk -> { sfx.click(); Toast.makeText(this@MainActivity, "Сначала налей воду!", Toast.LENGTH_SHORT).show() }
+                            !capOk -> { sfx.click(); Toast.makeText(this@MainActivity, "Максимум 26 пельменей!", Toast.LENGTH_SHORT).show() }
+                            else -> {
+                                potView.pouringPelmeni = true
+                                synchronized(st) { st.spawnPelmen() }
+                                vib(15)
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { potView.pouringPelmeni = false; true }
+                    else -> false
                 }
             }
         }
@@ -173,9 +188,12 @@ class MainActivity : Activity() {
             background = box(0xFF22C55E.toInt(), 14)
             setOnClickListener {
                 val canServe = synchronized(st) {
-                    if (!st.finished && st.dropped) { st.finished = true; true } else false
+                    if (!st.finished && st.pelmeni.isNotEmpty()) { st.finished = true; true } else false
                 }
-                if (canServe) { sfx.click(); vib(25); showSauceDialog() }
+                if (canServe) {
+                    potView.pouringWater = false; potView.pouringPelmeni = false
+                    sfx.click(); vib(25); showSauceDialog()
+                }
             }
         }
         root.addView(serveBtn, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
@@ -186,10 +204,11 @@ class MainActivity : Activity() {
 
     private fun restartGame() {
         synchronized(st) { st.reset() }
-        potView.pouring = false
+        potView.pouringWater = false
+        potView.pouringPelmeni = false
         saltBtn.text = "🧂\nСоль"
+        dropBtn.text = "🥟\nПачка"
         spiceBtn.isEnabled = true; spiceBtn.alpha = 1f
-        dropBtn.isEnabled = true; dropBtn.alpha = 1f
         serveBtn.isEnabled = false; serveBtn.alpha = 0.35f
         updateHeatUi(); synchronized(st) { syncUi() }
     }
@@ -213,6 +232,11 @@ class MainActivity : Activity() {
         waterBar.progress = st.water.roundToInt().coerceIn(0, 100)
         foamBar.progress = st.foam.roundToInt().coerceIn(0, 100)
         stickBar.progress = (st.avgStick() * 100f).roundToInt().coerceIn(0, 100)
+
+        dropBtn.text = if (st.totalAdded > 0) "🥟\nПачка (${st.totalAdded})" else "🥟\nПачка"
+        val canServe = !st.finished && st.pelmeni.isNotEmpty()
+        serveBtn.isEnabled = canServe
+        serveBtn.alpha = if (canServe) 1f else 0.35f
 
         val (msg, lvl) = st.status()
         alertTv.text = msg
@@ -313,6 +337,12 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); potView.onResume(); handler.post(uiTick) }
-    override fun onPause() { super.onPause(); potView.pouring = false; potView.onPause(); handler.removeCallbacks(uiTick) }
+    override fun onPause() {
+        super.onPause()
+        potView.pouringWater = false
+        potView.pouringPelmeni = false
+        potView.onPause()
+        handler.removeCallbacks(uiTick)
+    }
     override fun onDestroy() { super.onDestroy(); sfx.release() }
 }
