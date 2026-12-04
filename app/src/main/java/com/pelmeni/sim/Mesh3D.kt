@@ -69,7 +69,28 @@ class Mesh3D(data: FloatArray) {
             return Mesh3D(res)
         }
 
-        fun cylinder(r0: Float, r1: Float, y0: Float, y1: Float, segs: Int = 36) = Mesh3D(
+        fun box(w: Float = 1f, h: Float = 1f, d: Float = 1f): Mesh3D {
+            val x = w * 0.5f; val y = h * 0.5f; val z = d * 0.5f
+            val out = FloatArray(36 * 6)
+            var k = 0
+            fun v(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float) {
+                out[k++] = px; out[k++] = py; out[k++] = pz
+                out[k++] = nx; out[k++] = ny; out[k++] = nz
+            }
+            fun quad(a: FloatArray, b: FloatArray, c: FloatArray, e: FloatArray, nx: Float, ny: Float, nz: Float) {
+                v(a[0], a[1], a[2], nx, ny, nz); v(b[0], b[1], b[2], nx, ny, nz); v(c[0], c[1], c[2], nx, ny, nz)
+                v(a[0], a[1], a[2], nx, ny, nz); v(c[0], c[1], c[2], nx, ny, nz); v(e[0], e[1], e[2], nx, ny, nz)
+            }
+            quad(floatArrayOf(-x,-y, z), floatArrayOf( x,-y, z), floatArrayOf( x, y, z), floatArrayOf(-x, y, z), 0f, 0f, 1f)
+            quad(floatArrayOf( x,-y,-z), floatArrayOf(-x,-y,-z), floatArrayOf(-x, y,-z), floatArrayOf( x, y,-z), 0f, 0f,-1f)
+            quad(floatArrayOf( x,-y, z), floatArrayOf( x,-y,-z), floatArrayOf( x, y,-z), floatArrayOf( x, y, z), 1f, 0f, 0f)
+            quad(floatArrayOf(-x,-y,-z), floatArrayOf(-x,-y, z), floatArrayOf(-x, y, z), floatArrayOf(-x, y,-z),-1f, 0f, 0f)
+            quad(floatArrayOf(-x, y, z), floatArrayOf( x, y, z), floatArrayOf( x, y,-z), floatArrayOf(-x, y,-z), 0f, 1f, 0f)
+            quad(floatArrayOf(-x,-y,-z), floatArrayOf( x,-y,-z), floatArrayOf( x,-y, z), floatArrayOf(-x,-y, z), 0f,-1f, 0f)
+            return Mesh3D(out)
+        }
+
+        fun cylinder(r0: Float, r1: Float, y0: Float, y1: Float, segs: Int = 32) = Mesh3D(
             grid(segs, 2) { u, v ->
                 val a = u * TAU; val r = r0 + (r1 - r0) * v
                 floatArrayOf(cos(a) * r, y0 + (y1 - y0) * v, sin(a) * r)
@@ -83,14 +104,14 @@ class Mesh3D(data: FloatArray) {
             }
         )
 
-        fun sphere(rx: Float = 1f, ry: Float = 1f, rz: Float = 1f, segs: Int = 16, rings: Int = 10) = Mesh3D(
+        fun sphere(rx: Float = 1f, ry: Float = 1f, rz: Float = 1f, segs: Int = 14, rings: Int = 10) = Mesh3D(
             grid(segs, rings) { u, v ->
                 val a = u * TAU; val b = (v - 0.5f) * PI.toFloat()
                 floatArrayOf(cos(b) * cos(a) * rx, sin(b) * ry, cos(b) * sin(a) * rz)
             }
         )
 
-        fun torus(rMajor: Float, rMinor: Float, segs: Int = 36, tube: Int = 12) = Mesh3D(
+        fun torus(rMajor: Float, rMinor: Float, segs: Int = 36, tube: Int = 10) = Mesh3D(
             grid(segs, tube) { u, v ->
                 val a = u * TAU; val b = v * TAU
                 val r = rMajor + cos(b) * rMinor
@@ -99,7 +120,7 @@ class Mesh3D(data: FloatArray) {
         )
 
         fun handle(): Mesh3D = Mesh3D(
-            grid(18, 10) { u, v ->
+            grid(16, 8) { u, v ->
                 val t = (u - 0.5f) * PI.toFloat()
                 val cx = cos(t) * 0.24f; val cz = sin(t) * 0.26f
                 val b = v * TAU; val rr = 0.036f
@@ -108,14 +129,14 @@ class Mesh3D(data: FloatArray) {
         )
 
         fun pelmen(): Mesh3D {
-            val body = grid(16, 10) { u, v ->
+            val body = grid(14, 8) { u, v ->
                 val a = u * TAU; val b = (v - 0.5f) * PI.toFloat()
                 val x = cos(b) * cos(a) * 0.13f
                 val y = sin(b) * 0.064f
                 val z = cos(b) * sin(a) * 0.098f + x * x * 1.15f
                 floatArrayOf(x, y, z)
             }
-            val rim = grid(18, 8) { u, v ->
+            val rim = grid(16, 6) { u, v ->
                 val th = -0.35f + u * (PI.toFloat() + 0.7f)
                 val crimp = 0.008f * sin(th * 9f)
                 val taper = sin(u * PI.toFloat()).coerceAtLeast(0.25f)
@@ -129,7 +150,7 @@ class Mesh3D(data: FloatArray) {
         }
 
         fun leaf(): Mesh3D = Mesh3D(
-            grid(8, 6) { u, v ->
+            grid(8, 5) { u, v ->
                 val x = (u - 0.5f) * 0.22f
                 val width = sin(u * PI.toFloat()) * 0.09f
                 val z = (v - 0.5f) * width
